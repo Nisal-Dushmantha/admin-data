@@ -42,6 +42,8 @@ function App() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
+  const [exportError, setExportError] = useState('');
+  const [isExporting, setIsExporting] = useState(false);
 
   const loadSubmissions = async () => {
     const response = await fetch(`${apiBaseUrl}/api/admin/submissions`, { credentials: 'include' });
@@ -115,6 +117,65 @@ function App() {
     }
   };
 
+  const downloadSpreadsheet = async () => {
+    setExportError('');
+    setIsExporting(true);
+
+    try {
+      const { default: ExcelJS } = await import('exceljs');
+      const workbook = new ExcelJS.Workbook();
+      const worksheet = workbook.addWorksheet('Applications');
+
+      worksheet.columns = columns.map(([key, header]) => ({
+        header,
+        key,
+        width: key === 'dependants' ? 42 : Math.max(18, header.length + 2),
+      }));
+      worksheet.views = [{ state: 'frozen', ySplit: 1 }];
+      worksheet.getRow(1).font = { bold: true };
+      worksheet.getColumn('submittedAt').numFmt = 'yyyy-mm-dd hh:mm:ss';
+      worksheet.getColumn('dependants').alignment = { vertical: 'top', wrapText: true };
+
+      submissions.forEach((submission) => {
+        const submittedAt = new Date(submission.submittedAt);
+        const dependantDetails = submission.dependants.length
+          ? submission.dependants.map((dependant, index) => [
+            `Dependant ${index + 1}`,
+            `Full name: ${valueOrDash(dependant.fullName)}`,
+            `Name with initials: ${valueOrDash(dependant.initialsName)}`,
+            `Relationship: ${valueOrDash(dependant.relationship)}`,
+            `Date of birth: ${valueOrDash(dependant.dateOfBirth)}`,
+            `NIC: ${valueOrDash(dependant.nicNumber)}`,
+          ].join('\n')).join('\n\n')
+          : 'None';
+
+        worksheet.addRow(columns.map(([field]) => {
+          if (field === 'submittedAt') {
+            return Number.isNaN(submittedAt.getTime()) ? valueOrDash(submission.submittedAt) : submittedAt;
+          }
+          if (field === 'dependants') return dependantDetails;
+          if (field === 'declaration') return submission.declaration ? 'Confirmed' : 'Not confirmed';
+          return valueOrDash(submission[field]);
+        }));
+      });
+
+      const buffer = await workbook.xlsx.writeBuffer();
+      const blob = new Blob([buffer], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const downloadUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = downloadUrl;
+      link.download = `medical-insurance-applications-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 0);
+    } catch (error) {
+      setExportError(error.message || 'We could not create the Excel file. Please try again.');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
   return (
     <main className="page-shell">
       <header className="masthead">
@@ -134,10 +195,19 @@ function App() {
             <h1>Application data</h1>
             <p>Submitted applications for the 2027 Medical Insurance Scheme.</p>
           </div>
-          {status === 'ready' && <span className="record-count">{submissions.length} applications</span>}
+          {status === 'ready' && submissions.length > 0 && (
+            <div className="heading-actions">
+              <span className="record-count">{submissions.length} applications</span>
+              <button className="button button-outline" type="button" onClick={downloadSpreadsheet} disabled={isExporting}>
+                {isExporting ? 'Preparing Excel…' : 'Download Excel'}
+              </button>
+            </div>
+          )}
         </div>
 
         {status === 'loading' && <p className="data-message" role="status">Loading application data…</p>}
+
+        {status === 'ready' && exportError && <p className="form-error" role="alert">{exportError}</p>}
 
         {status === 'login' && (
           <form className="login-card" onSubmit={signIn}>
